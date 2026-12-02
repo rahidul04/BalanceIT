@@ -42,6 +42,21 @@ test('session authentication protects private API and the voting flow works end 
     method: 'POST', headers: { ...origin, origin: 'https://example.invalid', 'content-type': 'application/json' }, body: '{}'
   });
   assert.equal(foreignOrigin.status, 403);
+
+  const mistaken = await fetch(`${base}/api/expenses`, {
+    method: 'POST', headers: { ...origin, 'content-type': 'application/json' },
+    body: JSON.stringify({ title: 'Mistaken entry', amount: '10.00', expenseDate: '2026-11-07', category: 'Groceries', expenseType: 'shared', participantIds: [1, 2] })
+  });
+  assert.equal(mistaken.status, 201);
+  const mistakenId = (await mistaken.json()).id;
+  const deleted = await fetch(`${base}/api/expenses/${mistakenId}`, {
+    method: 'DELETE', headers: { ...origin, 'content-type': 'application/json' }, body: '{}'
+  });
+  assert.equal(deleted.status, 200);
+  assert.match((await deleted.json()).message, /deleted before/i);
+  const deletedDetail = await fetch(`${base}/api/expenses/${mistakenId}`, { headers: { cookie: member1 } });
+  assert.equal(deletedDetail.status, 404);
+
   const created = await fetch(`${base}/api/expenses`, {
     method: 'POST', headers: { ...origin, 'content-type': 'application/json' },
     body: JSON.stringify({ title: 'Milk and bread', amount: '101.05', expenseDate: '2026-11-07', category: 'Groceries', expenseType: 'shared', participantIds: [1, 2, 3] })

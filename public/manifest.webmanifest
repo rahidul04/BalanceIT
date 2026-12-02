@@ -1,0 +1,11 @@
+{
+  "name": "BalanceIT — PG Expense Manager",
+  "short_name": "BalanceIT",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f6f7f8",
+  "theme_color": "#f6f7f8",
+  "icons": [
+    { "src": "/balanceit-logo.png", "type": "image/png" }
+  ]
+}

@@ -28,6 +28,7 @@ Seed accounts are inserted only when the users table is empty. Restarting the se
 | `SESSION_SECRET` | Long, random session signing secret; use at least 32 characters in production |
 | `DATABASE_URL` | PostgreSQL connection string; when set, the app uses PostgreSQL instead of SQLite |
 | `DATABASE_PATH` | SQLite file path when `DATABASE_URL` is empty; new installations default to `./data/balanceit.sqlite` |
+| `VAPID_SUBJECT`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | Browser Push credentials for phone notifications; generate once with `npm run generate-vapid-keys` and store the private key as a host secret |
 | `MEMBER_1_USERNAME` … `MEMBER_5_USERNAME` | The only five usernames allowed |
 | `MEMBER_1_PASSWORD` … `MEMBER_5_PASSWORD` | Initial passwords; bcrypt hashes are stored in the configured database |
 | `MEMBER_1_NAME` … `MEMBER_5_NAME` | Names shown in the app |
@@ -41,6 +42,8 @@ For a fresh setup, configure the five usernames and passwords before the first s
 - Shared expenses are reviewed only by their selected participants. The submitter must be selected and counts as one approval; groups of 2–4 require unanimous approval, while a five-person group needs four approvals total. A rejection makes a 2–4-person group impossible to approve; two rejections close a five-person group. Personal expenses still use three approvals from the other four. Unique database constraints prevent repeat votes.
 - Pending expenses never affect the ledger. Personal expenses are approved and reported but excluded from shared fair shares and balances.
 - Backend paise calculations, all-time member balances, minimum-count transfers for the five-member balance set, payer-requested/receiver-confirmed payments, immediate received-payment records, notifications, filtering, monthly reports, and CSV export.
+- The expense creator can delete a still-pending request until another member records an approval. The server enforces this rule, removes its obsolete review notices, and never lets a deleted request affect balances.
+- Installable browser PWA with opt-in phone notifications. Each member enables alerts once from Profile on their own device; an expense submission sends the selected reviewers a push notification that opens Approvals. In-app notifications remain available if Push is not configured or delivery fails.
 - Reports-page data reset requests require four approvals total (the requester plus three other members). Two rejections close the request. On approval, the active expense and settlement ledger is archived for review, then cleared; the five accounts and reset audit history remain.
 - Responsive desktop sidebar and compact mobile navigation, light and dark appearance toggle, loading/empty/error feedback, and approval polling while the approvals page is open.
 
@@ -68,6 +71,7 @@ All API responses and request bodies are JSON except CSV export. Every endpoint 
 | `GET /api/expenses` | Approved ledger; optional `month=YYYY-MM`, `year=YYYY`, `member`, `category`, `type`, `search`, `page`, `limit` filters |
 | `GET /api/expenses/:id` | Expense details, split participants, and recorded votes |
 | `POST /api/expenses` | Submit `{ title, amount, expenseDate, category, expenseType, participantIds }`; payer comes from the session |
+| `DELETE /api/expenses/:id` | Creator deletes their pending expense only before another member approves it |
 | `GET /api/approvals` | Pending requests and recent approved/rejected decisions |
 | `POST /api/approvals/:id/vote` | Submit `{ "vote": "approved" }` or `{ "vote": "rejected", "reason": "optional" }` |
 | `GET /api/settlements` | Balances, recommended transfers, and settlement history |
@@ -77,6 +81,8 @@ All API responses and request bodies are JSON except CSV export. Every endpoint 
 | `GET /api/notifications` | Current member's latest notifications and unread count |
 | `PATCH /api/notifications/:id/read` | Mark one notification read |
 | `PATCH /api/notifications/read-all` | Mark all current member notifications read |
+| `GET /api/push/public-key` | Read whether Browser Push is configured and its public VAPID key |
+| `POST /api/push/subscriptions` | Save this signed-in member's Browser Push subscription for the current device |
 | `GET /api/data-resets` | Current pending reset request and recent reset decision history |
 | `POST /api/data-resets` | Request a ledger reset; requester is counted as the first approval |
 | `POST /api/data-resets/:id/vote` | Submit `{ "vote": "approved" }` or `{ "vote": "rejected" }`; four approvals complete the reset, two rejections close it |
@@ -92,9 +98,9 @@ The API validates dates, categories, types, amounts, membership, vote permission
 
 1. Create a Supabase project on the Free plan. In Supabase, open **Connect**, choose the **Session pooler** connection string, and copy the URI. The session pooler works from hosts that only have IPv4 outbound access.
 2. In Render, open the web service's **Environment** page and add `DATABASE_URL` with that full Supabase URI. Keep it private; do not paste it into source files, commits, screenshots, or chat. If Supabase's URI has a placeholder password, replace it with your database password. If the password has special URL characters, use the URI Supabase provides or URL-encode it.
-3. Set `NODE_ENV=production`, `SESSION_SECRET` to a random value of at least 32 characters, and the five configured usernames, passwords, and display names. Keep using the same member credentials you want the five people to log in with.
+3. Set `NODE_ENV=production`, `SESSION_SECRET` to a random value of at least 32 characters, and the five configured usernames, passwords, and display names. Keep using the same member credentials you want the five people to log in with. For phone alerts, run `npm run generate-vapid-keys` once in a secure terminal, then add its `publicKey` and `privateKey` values as `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY` in Render; set `VAPID_SUBJECT` to a reachable `mailto:` address. Never commit or share the private key.
 4. Deploy with build command `npm ci` and start command `npm start`. On startup BalanceIT creates the PostgreSQL tables and indexes, then seeds the five users if the database has no users. No SQLite disk or `DATABASE_PATH` is needed in Render when `DATABASE_URL` is set.
-5. Open the Render URL and sign in. The app now stores expenses and sessions in Supabase, so Render's idle spin-down does not erase the ledger.
+5. Open the Render URL and sign in. The app now stores expenses and sessions in Supabase, so Render's idle spin-down does not erase the ledger. On each phone, add the site to the home screen, sign in, then open Profile and choose **Enable phone notifications**. Browser Push requires HTTPS, which the Render URL provides.
 
 Supabase Free can pause a project after inactivity and does not include automatic database backups. The project can be restored after pausing, but download your own database exports regularly. Free service limits can change, so check [Supabase Free plan details](https://supabase.com/docs/guides/platform/billing-on-supabase) and [backup guidance](https://supabase.com/docs/guides/platform/backups). Render Free web instances may still sleep while idle, which can make the first request take longer.
 

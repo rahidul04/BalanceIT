@@ -5,12 +5,14 @@ const { DatabaseSync } = require('node:sqlite');
 const SQLITE_MIGRATIONS = [
   { version: 1, file: '001_initial.sql' },
   { version: 2, file: '002_confirmed_settlement_amount.sql' },
-  { version: 3, file: '003_data_reset_approval.sql' }
+  { version: 3, file: '003_data_reset_approval.sql' },
+  { version: 4, file: '004_push_subscriptions.sql' }
 ];
 const POSTGRES_MIGRATIONS = [
   { version: 1, file: 'postgres/001_initial.sql' },
   { version: 2, file: 'postgres/002_confirmed_settlement_amount.sql' },
-  { version: 3, file: 'postgres/003_data_reset_approval.sql' }
+  { version: 3, file: 'postgres/003_data_reset_approval.sql' },
+  { version: 4, file: 'postgres/004_push_subscriptions.sql' }
 ];
 
 class SQLiteDatabase {

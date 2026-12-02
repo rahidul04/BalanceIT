@@ -10,6 +10,7 @@ let notificationOpen = false;
 let currentRoute = 'dashboard';
 let toastTimer;
 let livePollBusy = false;
+let serviceWorkerRegistration;
 const liveSnapshots = new Map();
 
 function liveSnapshot(route, data) {
@@ -48,6 +49,45 @@ async function api(path, options = {}) {
   }
   if (!response.ok) throw new Error(data?.error || 'Something went wrong. Please try again.');
   return data;
+}
+
+function urlBase64ToUint8Array(value) {
+  const padding = '='.repeat((4 - value.length % 4) % 4);
+  const base64 = (value + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const bytes = atob(base64);
+  return Uint8Array.from(bytes, character => character.charCodeAt(0));
+}
+
+async function getServiceWorkerRegistration() {
+  if (!('serviceWorker' in navigator)) throw new Error('This browser does not support phone notifications.');
+  if (!serviceWorkerRegistration) serviceWorkerRegistration = navigator.serviceWorker.register('/service-worker.js', { scope: '/' });
+  return serviceWorkerRegistration;
+}
+
+async function syncPushSubscription() {
+  if (!currentUser || !('serviceWorker' in navigator) || !('PushManager' in window) || Notification.permission !== 'granted') return false;
+  const registration = await getServiceWorkerRegistration();
+  const subscription = await registration.pushManager.getSubscription();
+  if (!subscription) return false;
+  const config = await api('/api/push/public-key');
+  if (!config.configured) return false;
+  await api('/api/push/subscriptions', { method: 'POST', body: JSON.stringify(subscription.toJSON()) });
+  return true;
+}
+
+async function enablePhoneNotifications() {
+  if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
+    throw new Error('This browser does not support phone notifications.');
+  }
+  if (Notification.permission === 'denied') throw new Error('Phone notifications are blocked in this browser’s site settings.');
+  const permission = await Notification.requestPermission();
+  if (permission !== 'granted') throw new Error('Phone notifications were not enabled.');
+  const config = await api('/api/push/public-key');
+  if (!config.configured) throw new Error('Phone notifications have not been configured on this server yet.');
+  const registration = await getServiceWorkerRegistration();
+  const subscription = await registration.pushManager.getSubscription()
+    || await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlBase64ToUint8Array(config.publicKey) });
+  await api('/api/push/subscriptions', { method: 'POST', body: JSON.stringify(subscription.toJSON()) });
 }
 
 function showToast(message, error = false) {
@@ -182,10 +222,13 @@ async function renderApprovals() {
   rememberLiveSnapshot('approvals', data);
   const pending = data.pending.length ? `<div class="approval-grid">${data.pending.map(item => {
     const canVote = Boolean(item.can_vote) && !item.my_vote;
+    const canDelete = Boolean(item.can_delete);
     const approvalGoal = Number(item.approvals_required) || 3;
     const rejectionGoal = Number(item.rejections_required) || 2;
     const voted = item.my_vote ? `You have ${item.my_vote}d on this request.` : item.paid_by === currentUser.id ? 'Your submission counts as your approval; you cannot vote again.' : item.can_vote ? 'Your vote is needed for this selected group.' : 'You are not included in this expense split. You can follow its vote status but cannot vote.';
-    return `<article class="card approval-card"><div class="approval-meta">${statusBadge('pending')}<span style="font-size:9px;color:#8d9890">#${item.id}</span></div><div style="display:flex;justify-content:space-between;gap:10px;align-items:start"><div><h3>${escapeHtml(item.title)}</h3><div style="font-size:10px;color:#879189">Submitted by ${escapeHtml(item.paid_by_name)}</div></div><strong class="approval-amount">${money(item.amount_paise)}</strong></div><div class="approval-detail">${escapeHtml(item.category)} · ${dateLabel(item.expense_date)} · ${escapeHtml(item.expense_type)} expense<br>Vote status: ${item.approvals || 0} approvals · ${item.rejections || 0} rejections</div><div class="vote-progress"><span class="yes" style="width:${Math.min((item.approvals || 0) / approvalGoal * 100, 100)}%"></span><span class="no" style="width:${Math.min((item.rejections || 0) / rejectionGoal * 100, 100)}%"></span></div><div class="vote-labels"><span>${item.approvals || 0} / ${approvalGoal} approvals needed</span><span>${item.rejections || 0} / ${rejectionGoal} rejections</span></div><div class="approval-detail" style="margin-bottom:0">${voted}</div>${canVote ? `<div class="vote-actions"><button class="primary-button" data-action="vote" data-vote="approved" data-id="${item.id}">✓ Approve</button><button class="danger-button" data-action="vote" data-vote="rejected" data-id="${item.id}">Reject</button></div>` : ''}</article>`;
+    const voteActions = canVote ? `<button class="primary-button" data-action="vote" data-vote="approved" data-id="${item.id}">✓ Approve</button><button class="danger-button" data-action="vote" data-vote="rejected" data-id="${item.id}">Reject</button>` : '';
+    const deleteAction = canDelete ? `<button class="secondary-button" data-action="delete-expense" data-id="${item.id}">Delete expense</button>` : '';
+    return `<article class="card approval-card"><div class="approval-meta">${statusBadge('pending')}<span style="font-size:9px;color:#8d9890">#${item.id}</span></div><div style="display:flex;justify-content:space-between;gap:10px;align-items:start"><div><h3>${escapeHtml(item.title)}</h3><div style="font-size:10px;color:#879189">Submitted by ${escapeHtml(item.paid_by_name)}</div></div><strong class="approval-amount">${money(item.amount_paise)}</strong></div><div class="approval-detail">${escapeHtml(item.category)} · ${dateLabel(item.expense_date)} · ${escapeHtml(item.expense_type)} expense<br>Vote status: ${item.approvals || 0} approvals · ${item.rejections || 0} rejections</div><div class="vote-progress"><span class="yes" style="width:${Math.min((item.approvals || 0) / approvalGoal * 100, 100)}%"></span><span class="no" style="width:${Math.min((item.rejections || 0) / rejectionGoal * 100, 100)}%"></span></div><div class="vote-labels"><span>${item.approvals || 0} / ${approvalGoal} approvals needed</span><span>${item.rejections || 0} / ${rejectionGoal} rejections</span></div><div class="approval-detail" style="margin-bottom:0">${voted}${canDelete ? ' You can delete it until another member approves.' : ''}</div>${voteActions || deleteAction ? `<div class="vote-actions">${voteActions}${deleteAction}</div>` : ''}</article>`;
   }).join('')}</div>` : `<div class="card empty-state"><div class="empty-icon">✓</div><h3>All caught up</h3><p>There are no expense requests waiting for approval right now.</p></div>`;
   const history = data.history.length ? data.history.map(item => `<tr><td>${dateLabel(item.expense_date)}</td><td>${escapeHtml(item.title)}</td><td>${escapeHtml(item.paid_by_name)}</td><td>${money(item.amount_paise)}</td><td>${item.approvals || 0} yes · ${item.rejections || 0} no</td><td>${statusBadge(item.status)}${item.rejection_reason ? `<div class="help-text" style="margin-top:5px">${escapeHtml(item.rejection_reason)}</div>` : ''}</td></tr>`).join('') : '<tr><td colspan="6" class="table-empty">Approved and rejected requests will appear here.</td></tr>';
   return `${pageHeading('Transparent by design', 'Approval requests', 'Review expense submissions and follow every vote as it happens.', `<a class="secondary-button" href="#add-expense">＋ Add expense</a>`)}<h2 style="font:700 15px Manrope;margin:0 0 12px">Waiting for review <span class="badge pending">${data.pending.length}</span></h2>${pending}<section class="card section-card" style="margin-top:24px"><div class="section-head"><div><h2>Decision history</h2><p>Recently approved and rejected requests stay available for audit.</p></div></div><div class="table-wrap"><table><thead><tr><th>Date</th><th>Description</th><th>Submitted by</th><th>Amount</th><th>Votes</th><th>Decision</th></tr></thead><tbody>${history}</tbody></table></div></section>`;
@@ -304,8 +347,10 @@ async function showDataResetArchive(id) {
 }
 
 function renderProfile() {
+  const canUsePush = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+  const pushHint = !canUsePush ? 'This browser does not support phone notifications.' : Notification.permission === 'denied' ? 'Notifications are blocked in your browser settings.' : 'Enable once on this phone to receive expense approval requests, even when the app is closed.';
   return `${pageHeading('Account details', 'Your profile', 'Your account is managed by the household administrator.')}
-    <div class="page-grid"><section class="card form-aside"><div class="member-ident" style="margin-bottom:20px">${initialsAvatar(currentUser.displayName)}<div><strong>${escapeHtml(currentUser.displayName)}</strong><small>@${escapeHtml(currentUser.username)}</small></div></div><h3>BalanceIT member</h3><p>Only the five configured members can access this household ledger. All expenses you submit are automatically recorded as paid by you.</p><button class="danger-button" data-action="logout">↪ Log out</button></section></div>`;
+    <div class="page-grid"><section class="card form-aside"><div class="member-ident" style="margin-bottom:20px">${initialsAvatar(currentUser.displayName)}<div><strong>${escapeHtml(currentUser.displayName)}</strong><small>@${escapeHtml(currentUser.username)}</small></div></div><h3>BalanceIT member</h3><p>Only the five configured members can access this household ledger. All expenses you submit are automatically recorded as paid by you.</p><div style="margin:18px 0"><h3 style="margin-bottom:5px">Phone notifications</h3><p>${escapeHtml(pushHint)}</p><button class="secondary-button" data-action="enable-phone-notifications" ${canUsePush && Notification.permission !== 'denied' ? '' : 'disabled'}>Enable phone notifications</button></div><button class="danger-button" data-action="logout">↪ Log out</button></section></div>`;
 }
 
 async function loadRoute({ background = false } = {}) {
@@ -514,6 +559,19 @@ app.addEventListener('click', async event => {
     return;
   }
   if (action === 'details') return showExpenseDetails(button.dataset.id);
+  if (action === 'enable-phone-notifications') {
+    button.disabled = true;
+    try { await enablePhoneNotifications(); showToast('Phone notifications are enabled for this device.'); await loadRoute({ background: true }); }
+    catch (error) { button.disabled = false; showToast(error.message, true); }
+    return;
+  }
+  if (action === 'delete-expense') {
+    if (!window.confirm('Delete this pending expense? It will disappear for everyone because it has not received an approval yet.')) return;
+    button.disabled = true;
+    try { const result = await api(`/api/expenses/${button.dataset.id}`, { method: 'DELETE', body: '{}' }); await loadRoute({ background: true }); showToast(result.message); }
+    catch (error) { button.disabled = false; showToast(error.message, true); }
+    return;
+  }
   if (action === 'view-data-reset-archive') return showDataResetArchive(button.dataset.id);
   if (action === 'request-data-reset') {
     if (!window.confirm('Request a household-wide data reset? Your vote counts as one approval. The live ledger is cleared only after three other members approve, and its history is archived.')) return;
@@ -573,17 +631,20 @@ document.addEventListener('click', event => {
 async function afterLogin() {
   const data = await api('/api/notifications');
   window.__unread = data.unread;
+  void syncPushSubscription();
   await loadRoute();
 }
 
 window.addEventListener('hashchange', () => { notificationOpen = false; loadRoute(); });
 async function boot() {
+  void getServiceWorkerRegistration().catch(() => {});
   try {
     const session = await api('/api/auth/session');
     if (!session.authenticated) return renderLogin();
     currentUser = session.user;
     const notifications = await api('/api/notifications');
     window.__unread = notifications.unread;
+    void syncPushSubscription();
     await loadRoute();
   } catch (error) { renderLogin(error.message); }
 }

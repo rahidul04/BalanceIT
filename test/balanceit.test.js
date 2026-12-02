@@ -57,6 +57,23 @@ test('expense creation is pending and notifies only the other selected participa
   assert.deepEqual((await db.prepare('SELECT share_paise FROM expense_participants WHERE expense_id=? ORDER BY user_id').all(id)).map(r => r.share_paise), [5000, 5000]);
 });
 
+test('creator can delete a pending expense before another member approves it', async t => {
+  const db = fixture(); t.after(() => db.close());
+  const id = await submit(db);
+  await service.deletePendingExpense(db, 1, id);
+  assert.equal(await db.prepare('SELECT id FROM expenses WHERE id=?').get(id), undefined);
+  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM expense_participants WHERE expense_id=?').get(id)).n, 0);
+  assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM notifications WHERE related_type='expense' AND related_id=?").get(id)).n, 0);
+});
+
+test('creator cannot delete a pending expense after another member approves it', async t => {
+  const db = fixture(); t.after(() => db.close());
+  const id = await submit(db, 1, { participantIds: [1, 2, 3, 4, 5] });
+  await service.voteOnExpense(db, 2, id, 'approved');
+  await assert.rejects(service.deletePendingExpense(db, 1, id), /already has an approval/);
+  assert.equal((await db.prepare('SELECT status FROM expenses WHERE id=?').get(id)).status, 'pending');
+});
+
 test('duplicate votes are blocked by the service and database unique constraint', async t => {
   const db = fixture(); t.after(() => db.close());
   const id = await submit(db, 1, { participantIds: [1, 2, 3, 4, 5] });

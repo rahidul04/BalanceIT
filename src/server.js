@@ -11,9 +11,11 @@ const { DatabaseSessionStore } = require('./session-store');
 const { seedUsers } = require('./seed');
 const { parseRupeesToPaise } = require('./money');
 const service = require('./services');
+const push = require('./push');
 
 const app = express();
 const db = openDatabase(config);
+push.configure(config.push);
 if (config.nodeEnv === 'production') app.set('trust proxy', 1);
 app.disable('x-powered-by');
 app.use(helmet({ contentSecurityPolicy: { directives: { defaultSrc: ["'self'"], styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'], fontSrc: ["'self'", 'https://fonts.gstatic.com'], scriptSrc: ["'self'"], imgSrc: ["'self'", 'data:'] } } }));
@@ -79,7 +81,13 @@ app.post('/api/expenses', ...protectedApi, asyncRoute(async (req, res) => {
   try { amountPaise = parseRupeesToPaise(req.body.amount); }
   catch (error) { return res.status(400).json({ error: error.message }); }
   const id = await service.createExpense(db, req.session.user.id, { ...req.body, amountPaise });
+  // Delivery failures must never affect the committed expense or its in-app notification.
+  void push.sendExpenseAddedNotifications(db, id);
   res.status(201).json({ id, message: 'Expense submitted. It is awaiting approval from the selected participants.' });
+}));
+app.delete('/api/expenses/:id', ...protectedApi, asyncRoute(async (req, res) => {
+  await service.deletePendingExpense(db, req.session.user.id, Number(req.params.id));
+  res.json({ ok: true, message: 'Expense deleted before it received an approval.' });
 }));
 
 app.get('/api/approvals', ...protectedApi, asyncRoute(async (req, res) => res.json(await service.getApprovals(db, req.session.user.id))));
@@ -125,6 +133,19 @@ app.patch('/api/notifications/read-all', ...protectedApi, asyncRoute(async (req,
 app.patch('/api/notifications/:id/read', ...protectedApi, asyncRoute(async (req, res) => {
   const result = await db.prepare('UPDATE notifications SET is_read=1 WHERE id=? AND user_id=?').run(Number(req.params.id), req.session.user.id);
   if (!result.changes) return res.status(404).json({ error: 'Notification not found.' });
+  res.json({ ok: true });
+}));
+
+app.get('/api/push/public-key', ...protectedApi, (req, res) => {
+  res.json({ configured: push.isEnabled(), publicKey: push.publicKey() });
+});
+app.post('/api/push/subscriptions', ...protectedApi, asyncRoute(async (req, res) => {
+  if (!push.isEnabled()) return res.status(503).json({ error: 'Phone notifications have not been configured on this server yet.' });
+  await push.saveSubscription(db, req.session.user.id, req.body);
+  res.status(201).json({ ok: true });
+}));
+app.delete('/api/push/subscriptions', ...protectedApi, asyncRoute(async (req, res) => {
+  await push.removeSubscription(db, req.session.user.id, req.body?.endpoint);
   res.json({ ok: true });
 }));
 

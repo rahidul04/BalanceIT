@@ -76,6 +76,25 @@ async function createExpense(db, actorId, body) {
   return await insert();
 }
 
+async function deletePendingExpense(db, actorId, expenseId) {
+  const remove = db.transaction(async () => {
+    // Lock the expense so a vote and a deletion cannot both win a race.
+    const lock = db.isPostgres ? ' FOR UPDATE' : '';
+    const expense = await db.prepare(`SELECT id,paid_by,status FROM expenses WHERE id=?${lock}`).get(expenseId);
+    if (!expense) fail('Expense not found.', 404);
+    if (expense.paid_by !== actorId) fail('Only the member who submitted this expense can delete it.', 403);
+    if (expense.status !== 'pending') fail('Only an expense still awaiting approval can be deleted.', 409);
+    const approval = await db.prepare("SELECT 1 FROM expense_votes WHERE expense_id=? AND vote='approved' LIMIT 1").get(expenseId);
+    if (approval) fail('This expense already has an approval and can no longer be deleted.', 409);
+
+    // Remove the now-invalid review notices too. Participant and vote rows cascade with the expense.
+    await db.prepare("DELETE FROM notifications WHERE related_type='expense' AND related_id=?").run(expenseId);
+    const result = await db.prepare("DELETE FROM expenses WHERE id=? AND paid_by=? AND status='pending'").run(expenseId, actorId);
+    if (!result.changes) fail('This expense is no longer available to delete.', 409);
+  });
+  await remove();
+}
+
 async function voteOnExpense(db, actorId, expenseId, vote, reason = '') {
   if (!['approved', 'rejected'].includes(vote)) fail('Choose approve or reject.');
   const cleanReason = vote === 'rejected' ? String(reason || '').trim().slice(0, 250) : null;
@@ -311,8 +330,11 @@ async function getApprovals(db, actorId) {
       ELSE 1 END AS rejections_required,
     CASE WHEN p.paid_by!=? AND (p.expense_type='personal' OR EXISTS(
       SELECT 1 FROM expense_participants ep WHERE ep.expense_id=p.id AND ep.user_id=?
-    )) THEN 1 ELSE 0 END AS can_vote
-  FROM pending_expenses p ORDER BY p.created_at DESC`).all(actorId, actorId, actorId);
+    )) THEN 1 ELSE 0 END AS can_vote,
+    CASE WHEN p.paid_by=? AND NOT EXISTS(
+      SELECT 1 FROM expense_votes v WHERE v.expense_id=p.id AND v.vote='approved'
+    ) THEN 1 ELSE 0 END AS can_delete
+  FROM pending_expenses p ORDER BY p.created_at DESC`).all(actorId, actorId, actorId, actorId);
   const history = await db.prepare(`SELECT e.id,e.title,e.amount_paise,e.category,e.expense_date,e.expense_type,e.status,e.rejection_reason,u.display_name AS paid_by_name,
     (SELECT SUM(vote='approved') FROM expense_votes WHERE expense_id=e.id) AS approvals,
     (SELECT SUM(vote='rejected') FROM expense_votes WHERE expense_id=e.id) AS rejections
@@ -557,6 +579,7 @@ async function getDataResetArchive(db, archiveId) {
 
 module.exports = {
   CATEGORIES, fail, validDate, currentHouseholdMonth, notify, tallyVotes, createExpense, voteOnExpense,
+  deletePendingExpense,
   financeSnapshot, suggestSettlements, getDashboard, expenseWithPayer, listExpenses,
   getApprovals, getSettlements, createSettlement, recordReceivedSettlement, confirmSettlement, getReport,
   getDataResetState, createDataResetRequest, voteOnDataReset, getDataResetArchive

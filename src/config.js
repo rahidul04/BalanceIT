@@ -3,6 +3,11 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const nodeEnv = process.env.NODE_ENV || 'development';
 const databaseUrl = process.env.DATABASE_URL || '';
+const push = {
+  vapidSubject: process.env.VAPID_SUBJECT || '',
+  vapidPublicKey: process.env.VAPID_PUBLIC_KEY || '',
+  vapidPrivateKey: process.env.VAPID_PRIVATE_KEY || ''
+};
 const legacyDatabasePath = path.resolve('./data/roomledger.sqlite');
 const newDatabasePath = path.resolve('./data/balanceit.sqlite');
 // Reuse the existing ledger after a branding-only rename when DATABASE_PATH is unset.
@@ -25,5 +30,6 @@ module.exports = {
   sessionSecret: process.env.SESSION_SECRET || (nodeEnv === 'production' ? '' : crypto.randomBytes(32).toString('hex')),
   databaseUrl,
   databasePath,
+  push,
   members
 };
